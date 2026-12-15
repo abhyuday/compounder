@@ -992,6 +992,7 @@
   .music-btn.playing { animation: m-pulse 1.6s ease-in-out infinite; }
   @keyframes m-pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.18); } }
   @media (prefers-reduced-motion: reduce) { .music-btn.playing { animation: none; } }
+  .hypnosis-btn { filter: brightness(1.3) saturate(1.2) drop-shadow(0 0 6px rgba(184,156,255,0.55)); }
   /* --- Music player modal --- */
   .m-now { display: flex; align-items: center; gap: 14px; padding: 8px 0 4px; }
   .m-art { flex: 0 0 auto; width: 60px; height: 60px; border-radius: 14px; display: flex; align-items: center; justify-content: center; font-size: 28px;
@@ -1266,7 +1267,7 @@
 <div class="wrap">
   <header>
     <div class="brand">
-      <h1><span class="dot"></span>Compounder<button class="yt-btn" id="ytBtn" title="Summarize a YouTube video" aria-label="Summarize a YouTube video">🎬</button><button class="yt-btn music-btn" id="musicBtn" title="Music" aria-label="Open the music player" style="display:none">🎵</button><button class="yt-btn focus-btn" id="focusBtn" title="Focus — what matters most" aria-label="Open the focus board">🧭</button></h1>
+      <h1><span class="dot"></span>Compounder<button class="yt-btn" id="ytBtn" title="Summarize a YouTube video" aria-label="Summarize a YouTube video">🎬</button><button class="yt-btn music-btn" id="musicBtn" title="Music" aria-label="Open the music player" style="display:none">🎵</button><button class="yt-btn focus-btn" id="focusBtn" title="Focus — what matters most" aria-label="Open the focus board">🧭</button><button class="yt-btn music-btn hypnosis-btn" id="hypnosisBtn" title="Hypnosis" aria-label="Open the hypnosis player" style="display:none">🌀</button></h1>
       <div class="brand-right">
         <span class="date" id="date"></span>
         <span class="pill" id="syncPill"><span>Sign in</span></span>
@@ -1375,6 +1376,8 @@
 <div class="modal-backdrop" id="ytModal"></div>
 <div class="modal-backdrop" id="musicModal"></div>
 <audio id="musicAudio" preload="none"></audio>
+<div class="modal-backdrop" id="hypnosisModal"></div>
+<audio id="hypnosisAudio" preload="none"></audio>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
@@ -2591,249 +2594,279 @@
     { title: "Arena", artist: "Rise, warrior", src: "arena.mp3", lyrics: ARENA_LYRICS },
     { title: "रङ्गभूमि (Rangabhumi)", artist: "उत्तिष्ठ वीर", src: "rangabhumi.mp3", lyrics: RANGABHUMI_LYRICS },
   ];
-  var mAudio = document.getElementById("musicAudio");
-  var mCur = -1;            // index of the loaded track, -1 = none loaded yet
-  var mEditIdx = -1;        // playlist index being renamed, -1 = none
-  var mView = "list";       // "list" | "lyrics"
-  var mLyricsEditing = false, mLyricsDraft = "";
-  var mLoop = false;        // repeat the current track when it ends
-  try { mLoop = localStorage.getItem("compounder.music.loop") === "1"; } catch (e) {}
-  mAudio.loop = mLoop;      // native loop: when on, the track repeats and "ended" never fires
-  // Lyrics: baked-in defaults live on the PLAYLIST entry; user edits are stored locally,
-  // keyed by file src (same pattern as the song-name overrides).
-  var MUSIC_LYRICS_KEY = "compounder.music.lyrics";
-  function mLoadLyrics() { try { return JSON.parse(localStorage.getItem(MUSIC_LYRICS_KEY)) || {}; } catch (e) { return {}; } }
-  var mLyrics = mLoadLyrics();
-  function mLyric(s) { var o = mLyrics[s.src]; return (o != null && String(o).trim()) ? o : (s.lyrics || ""); }
-  function mSaveLyric(i, val) {
-    var s = PLAYLIST[i]; if (!s) return;
-    val = String(val || "").trim();
-    if (!val || val === (s.lyrics || "")) delete mLyrics[s.src]; else mLyrics[s.src] = val; // blank/unchanged → drop the override
-    try { localStorage.setItem(MUSIC_LYRICS_KEY, JSON.stringify(mLyrics)); } catch (e) {}
-  }
-  // Custom song names are stored locally, keyed by file src (the default title is the fallback).
-  var MUSIC_TITLES_KEY = "compounder.music.titles";
-  function mLoadTitles() { try { return JSON.parse(localStorage.getItem(MUSIC_TITLES_KEY)) || {}; } catch (e) { return {}; } }
-  var mTitles = mLoadTitles();
-  function mTitle(s) { var o = mTitles[s.src]; return (o != null && String(o).trim()) ? o : s.title; }
-  function mSaveTitle(i, val) {
-    var s = PLAYLIST[i]; if (!s) return;
-    val = String(val || "").trim();
-    if (!val || val === s.title) delete mTitles[s.src]; else mTitles[s.src] = val; // blank/unchanged → drop the override
-    try { localStorage.setItem(MUSIC_TITLES_KEY, JSON.stringify(mTitles)); } catch (e) {}
-  }
-  function mFmt(t) { t = Math.max(0, Math.floor(t || 0)); var m = Math.floor(t / 60), s = t % 60; return m + ":" + (s < 10 ? "0" : "") + s; }
-  function mLoad(i, autoplay) {
-    if (i < 0 || i >= PLAYLIST.length) return;
-    if (i !== mCur) { mCur = i; mAudio.src = PLAYLIST[i].src; }
-    if (autoplay) mAudio.play().catch(function () {});
-    mRender();
-  }
-  function mToggle() {
-    if (mCur < 0) { mLoad(0, true); return; }
-    if (mAudio.paused) mAudio.play().catch(function () {}); else mAudio.pause();
-  }
-  function mNext() { if (!PLAYLIST.length) return; mLoad((Math.max(0, mCur) + 1) % PLAYLIST.length, true); }
-  function mPrev() {
-    // Restart the track if we're past the first few seconds; otherwise go to the previous one.
-    if (mCur >= 0 && mAudio.currentTime > 3) { mAudio.currentTime = 0; return; }
-    if (!PLAYLIST.length) return;
-    mLoad((Math.max(0, mCur) - 1 + PLAYLIST.length) % PLAYLIST.length, true);
-  }
-  function mMusicBtn() { return document.getElementById("musicBtn"); }
-  // Keep the header 🎵 glowing while something is playing, wherever you are in the app.
-  mAudio.addEventListener("play", function () { var b = mMusicBtn(); if (b) b.classList.add("playing"); mRender(); });
-  mAudio.addEventListener("pause", function () { var b = mMusicBtn(); if (b) b.classList.remove("playing"); mRender(); });
-  mAudio.addEventListener("ended", function () { mNext(); });
-  mAudio.addEventListener("timeupdate", mSeekTick);
-  mAudio.addEventListener("loadedmetadata", mSeekTick);
+  // Shared audio player (Music + Hypnosis). Each instance gets its own modal, <audio>,
+  // header button, playlist and localStorage namespace; starting one pauses the others.
+  var PLAYERS = [];
+  function createPlayer(cfg) {
+    var PLAYLIST = cfg.playlist, P = cfg.idPrefix || "";
+      function $(id) { return document.getElementById(P + id); }
+      var mAudio = document.getElementById(cfg.audioId);
+    var mCur = -1;            // index of the loaded track, -1 = none loaded yet
+    var mEditIdx = -1;        // playlist index being renamed, -1 = none
+    var mView = "list";       // "list" | "lyrics"
+    var mLyricsEditing = false, mLyricsDraft = "";
+    var mLoop = false;        // repeat the current track when it ends
+    try { mLoop = localStorage.getItem(cfg.storeKey + ".loop") === "1"; } catch (e) {}
+    mAudio.loop = mLoop;      // native loop: when on, the track repeats and "ended" never fires
+    // Lyrics: baked-in defaults live on the PLAYLIST entry; user edits are stored locally,
+    // keyed by file src (same pattern as the song-name overrides).
+    var MUSIC_LYRICS_KEY = cfg.storeKey + ".lyrics";
+    function mLoadLyrics() { try { return JSON.parse(localStorage.getItem(MUSIC_LYRICS_KEY)) || {}; } catch (e) { return {}; } }
+    var mLyrics = mLoadLyrics();
+    function mLyric(s) { var o = mLyrics[s.src]; return (o != null && String(o).trim()) ? o : (s.lyrics || ""); }
+    function mSaveLyric(i, val) {
+      var s = PLAYLIST[i]; if (!s) return;
+      val = String(val || "").trim();
+      if (!val || val === (s.lyrics || "")) delete mLyrics[s.src]; else mLyrics[s.src] = val; // blank/unchanged → drop the override
+      try { localStorage.setItem(MUSIC_LYRICS_KEY, JSON.stringify(mLyrics)); } catch (e) {}
+    }
+    // Custom song names are stored locally, keyed by file src (the default title is the fallback).
+    var MUSIC_TITLES_KEY = cfg.storeKey + ".titles";
+    function mLoadTitles() { try { return JSON.parse(localStorage.getItem(MUSIC_TITLES_KEY)) || {}; } catch (e) { return {}; } }
+    var mTitles = mLoadTitles();
+    function mTitle(s) { var o = mTitles[s.src]; return (o != null && String(o).trim()) ? o : s.title; }
+    function mSaveTitle(i, val) {
+      var s = PLAYLIST[i]; if (!s) return;
+      val = String(val || "").trim();
+      if (!val || val === s.title) delete mTitles[s.src]; else mTitles[s.src] = val; // blank/unchanged → drop the override
+      try { localStorage.setItem(MUSIC_TITLES_KEY, JSON.stringify(mTitles)); } catch (e) {}
+    }
+    function mFmt(t) { t = Math.max(0, Math.floor(t || 0)); var m = Math.floor(t / 60), s = t % 60; return m + ":" + (s < 10 ? "0" : "") + s; }
+    function mLoad(i, autoplay) {
+      if (i < 0 || i >= PLAYLIST.length) return;
+      if (i !== mCur) { mCur = i; mAudio.src = PLAYLIST[i].src; }
+      if (autoplay) mAudio.play().catch(function () {});
+      mRender();
+    }
+    function mToggle() {
+      if (mCur < 0) { mLoad(0, true); return; }
+      if (mAudio.paused) mAudio.play().catch(function () {}); else mAudio.pause();
+    }
+    function mNext() { if (!PLAYLIST.length) return; mLoad((Math.max(0, mCur) + 1) % PLAYLIST.length, true); }
+    function mPrev() {
+      // Restart the track if we're past the first few seconds; otherwise go to the previous one.
+      if (mCur >= 0 && mAudio.currentTime > 3) { mAudio.currentTime = 0; return; }
+      if (!PLAYLIST.length) return;
+      mLoad((Math.max(0, mCur) - 1 + PLAYLIST.length) % PLAYLIST.length, true);
+    }
+    function mMusicBtn() { return document.getElementById(cfg.btnId); }
+    // Keep the header button glowing while something is playing, wherever you are in the app.
+    mAudio.addEventListener("play", function () { PLAYERS.forEach(function (o) { if (o.audio !== mAudio) o.audio.pause(); }); var b = mMusicBtn(); if (b) b.classList.add("playing"); mRender(); });
+    mAudio.addEventListener("pause", function () { var b = mMusicBtn(); if (b) b.classList.remove("playing"); mRender(); });
+    mAudio.addEventListener("ended", function () { mNext(); });
+    mAudio.addEventListener("timeupdate", mSeekTick);
+    mAudio.addEventListener("loadedmetadata", mSeekTick);
 
-  function mSeekTick() {
-    var back = document.getElementById("musicModal");
-    if (!back || !back.classList.contains("open")) return;
-    var range = document.getElementById("mSeek"), cur = document.getElementById("mCurTime"), dur = document.getElementById("mDurTime");
-    if (range && !range.dataset.dragging) { var d = mAudio.duration || 0; range.max = d ? Math.floor(d) : 0; range.value = Math.floor(mAudio.currentTime || 0); }
-    if (cur) cur.textContent = mFmt(mAudio.currentTime);
-    if (dur) dur.textContent = mAudio.duration ? mFmt(mAudio.duration) : "0:00";
-  }
+    function mSeekTick() {
+      var back = document.getElementById(cfg.modalId);
+      if (!back || !back.classList.contains("open")) return;
+      var range = $("mSeek"), cur = $("mCurTime"), dur = $("mDurTime");
+      if (range && !range.dataset.dragging) { var d = mAudio.duration || 0; range.max = d ? Math.floor(d) : 0; range.value = Math.floor(mAudio.currentTime || 0); }
+      if (cur) cur.textContent = mFmt(mAudio.currentTime);
+      if (dur) dur.textContent = mAudio.duration ? mFmt(mAudio.duration) : "0:00";
+    }
 
-  // Render lyrics text: blank lines → gaps; [Section] tags → headers; longer bracketed
-  // phrases (stage directions like "[Gentle, intimate vocals]") → subtle notes.
-  function mLyricsHtml(t) {
-    return String(t).split(/\r?\n/).map(function (l) {
-      var s = l.trim();
-      if (!s) return '<div class="m-lyr-gap"></div>';
-      if (/^\[.*\]$/.test(s)) {
-        var label = s.replace(/^\[|\]$/g, "");
-        var parts = label.split(/\s[–—-]\s/); // "Section – stage direction" → header + note
-        if (parts.length >= 2) {
-          return '<div class="m-lyr-sec">' + escapeHtml(parts[0].trim()) + "</div>" +
-            '<div class="m-lyr-note">' + escapeHtml(parts.slice(1).join(" – ").trim()) + "</div>";
+    // Render lyrics text: blank lines → gaps; [Section] tags → headers; longer bracketed
+    // phrases (stage directions like "[Gentle, intimate vocals]") → subtle notes.
+    function mLyricsHtml(t) {
+      return String(t).split(/\r?\n/).map(function (l) {
+        var s = l.trim();
+        if (!s) return '<div class="m-lyr-gap"></div>';
+        if (/^\[.*\]$/.test(s)) {
+          var label = s.replace(/^\[|\]$/g, "");
+          var parts = label.split(/\s[–—-]\s/); // "Section – stage direction" → header + note
+          if (parts.length >= 2) {
+            return '<div class="m-lyr-sec">' + escapeHtml(parts[0].trim()) + "</div>" +
+              '<div class="m-lyr-note">' + escapeHtml(parts.slice(1).join(" – ").trim()) + "</div>";
+          }
+          var isNote = label.indexOf(",") >= 0 || label.split(/\s+/).length >= 4; // a direction, not a section
+          return '<div class="' + (isNote ? "m-lyr-note" : "m-lyr-sec") + '">' + escapeHtml(label) + "</div>";
         }
-        var isNote = label.indexOf(",") >= 0 || label.split(/\s+/).length >= 4; // a direction, not a section
-        return '<div class="' + (isNote ? "m-lyr-note" : "m-lyr-sec") + '">' + escapeHtml(label) + "</div>";
-      }
-      return '<div class="m-lyr-line">' + escapeHtml(s) + "</div>";
-    }).join("");
-  }
-  function mLyricsPanel() {
-    if (mCur < 0) return '<div class="m-lyr-empty">Play a song to see its lyrics.</div>';
-    var s = PLAYLIST[mCur];
-    if (mLyricsEditing) {
-      return '<div class="m-lyr-editwrap">' +
-        '<div class="m-lyr-editlabel">Lyrics · ' + escapeHtml(mTitle(s)) + '</div>' +
-        '<textarea class="m-lyr-ta" id="mLyrTa" placeholder="Paste the lyrics here… blank lines separate verses, and [Section] lines become headers.">' + escapeHtml(mLyricsDraft) + '</textarea>' +
-        '<div class="m-lyr-actions"><button class="m-lyr-save" data-mlyrsave>Save</button><button class="m-lyr-cancel" data-mlyrcancel>Cancel</button></div>' +
-      '</div>';
+        return '<div class="m-lyr-line">' + escapeHtml(s) + "</div>";
+      }).join("");
     }
-    var lyr = mLyric(s);
-    if (!lyr) {
-      return '<div class="m-lyr-empty">No lyrics for <b>' + escapeHtml(mTitle(s)) + '</b> yet.' +
-        '<button class="m-lyr-add" data-mlyredit>＋ Add lyrics</button></div>';
-    }
-    return '<div class="m-lyr">' +
-      '<div class="m-lyr-top"><span class="m-lyr-for">' + escapeHtml(mTitle(s)) + '</span>' +
-        '<button class="m-lyr-editbtn" data-mlyredit title="Edit lyrics" aria-label="Edit lyrics">✎</button></div>' +
-      '<div class="m-lyr-body">' + mLyricsHtml(lyr) + '</div>' +
-    '</div>';
-  }
-  function mRender() {
-    var back = document.getElementById("musicModal");
-    if (!back || !back.classList.contains("open")) return;
-    var playing = !mAudio.paused && mCur >= 0;
-    var t = mCur >= 0 ? PLAYLIST[mCur] : null;
-    var head =
-      '<div class="modal-head"><div>' +
-        '<div class="modal-title">Music</div>' +
-        '<div class="modal-sub">Your playlist — tap a track to play</div>' +
-      '</div><button class="modal-close" data-mclose title="Close">×</button></div>';
-    var np =
-      '<div class="m-now">' +
-        '<div class="m-art">🎵</div>' +
-        '<div class="m-nowtext">' +
-          '<div class="m-nowtitle">' + (t ? escapeHtml(mTitle(t)) : "Nothing playing") + '</div>' +
-          '<div class="m-nowartist">' + (t && t.artist ? escapeHtml(t.artist) : "Pick a song below") + '</div>' +
-        '</div>' +
-      '</div>' +
-      '<div class="m-seekrow">' +
-        '<span class="m-time" id="mCurTime">0:00</span>' +
-        '<input class="m-seek" id="mSeek" type="range" min="0" max="0" value="0" aria-label="Seek">' +
-        '<span class="m-time" id="mDurTime">0:00</span>' +
-      '</div>' +
-      '<div class="m-controls">' +
-        '<button class="m-ctl" id="mPrev" aria-label="Previous track" title="Previous">⏮</button>' +
-        '<button class="m-ctl m-play" id="mPlay" aria-label="' + (playing ? "Pause" : "Play") + '" title="' + (playing ? "Pause" : "Play") + '">' + (playing ? "⏸" : "▶") + '</button>' +
-        '<button class="m-ctl" id="mNext" aria-label="Next track" title="Next">⏭</button>' +
-        '<button class="m-ctl m-loop' + (mLoop ? " on" : "") + '" data-mloop aria-pressed="' + (mLoop ? "true" : "false") + '" aria-label="Repeat this song" title="' + (mLoop ? "Repeat: on" : "Repeat: off") + '">🔁</button>' +
-      '</div>';
-    var tabs = '<div class="m-tabs">' +
-      '<button class="m-tab' + (mView === "list" ? " on" : "") + '" data-mview="list">Playlist</button>' +
-      '<button class="m-tab' + (mView === "lyrics" ? " on" : "") + '" data-mview="lyrics">Lyrics</button>' +
-    '</div>';
-    var list = '<div class="m-list">' + PLAYLIST.map(function (s, i) {
-      var isCur = i === mCur, editing = i === mEditIdx;
-      var meta = editing
-        ? '<input class="m-tedit" data-meditinput="' + i + '" value="' + escapeHtml(mTitle(s)) + '" aria-label="Song name" maxlength="120">'
-        : '<span class="m-tmeta"><span class="m-ttitle">' + escapeHtml(mTitle(s)) + '</span>' +
-            (s.artist ? '<span class="m-tartist">' + escapeHtml(s.artist) + '</span>' : "") + '</span>';
-      var rightBtn = editing
-        ? '<button class="m-tedit-save" data-meditsave="' + i + '" title="Save name" aria-label="Save name">✓</button>'
-        : '<button class="m-tedit-btn" data-medit="' + i + '" title="Rename" aria-label="Rename song">✎</button>';
-      return '<div class="m-track' + (isCur ? " current" : "") + (editing ? " editing" : "") + '"' +
-          (editing ? "" : ' data-mtrack="' + i + '" role="button" tabindex="0"') + '>' +
-        '<span class="m-tnum">' + (isCur && playing ? '<span class="m-bars"><i></i><i></i><i></i></span>' : (i + 1)) + '</span>' +
-        meta + rightBtn +
+    function mLyricsPanel() {
+      if (mCur < 0) return '<div class="m-lyr-empty">Play a track to see its ' + cfg.lyricsLabel.toLowerCase() + '.</div>';
+      var s = PLAYLIST[mCur];
+      if (mLyricsEditing) {
+        return '<div class="m-lyr-editwrap">' +
+          '<div class="m-lyr-editlabel">' + cfg.lyricsLabel + ' · ' + escapeHtml(mTitle(s)) + '</div>' +
+          '<textarea class="m-lyr-ta" id="' + P + 'mLyrTa" placeholder="Paste the lyrics here… blank lines separate verses, and [Section] lines become headers.">' + escapeHtml(mLyricsDraft) + '</textarea>' +
+          '<div class="m-lyr-actions"><button class="m-lyr-save" data-mlyrsave>Save</button><button class="m-lyr-cancel" data-mlyrcancel>Cancel</button></div>' +
         '</div>';
-    }).join("") + '</div>';
-    var body = mView === "lyrics" ? mLyricsPanel() : list;
-    back.innerHTML = '<div class="modal" style="--dc:#7cc4ff">' + head + np + tabs + body + '</div>';
-    mSeekTick();
-  }
+      }
+      var lyr = mLyric(s);
+      if (!lyr) {
+        return '<div class="m-lyr-empty">No ' + cfg.lyricsLabel.toLowerCase() + ' for <b>' + escapeHtml(mTitle(s)) + '</b> yet.' +
+          '<button class="m-lyr-add" data-mlyredit>＋ Add ' + cfg.lyricsLabel.toLowerCase() + '</button></div>';
+      }
+      return '<div class="m-lyr">' +
+        '<div class="m-lyr-top"><span class="m-lyr-for">' + escapeHtml(mTitle(s)) + '</span>' +
+          '<button class="m-lyr-editbtn" data-mlyredit title="Edit lyrics" aria-label="Edit lyrics">✎</button></div>' +
+        '<div class="m-lyr-body">' + mLyricsHtml(lyr) + '</div>' +
+      '</div>';
+    }
+    function mRender() {
+      var back = document.getElementById(cfg.modalId);
+      if (!back || !back.classList.contains("open")) return;
+      var playing = !mAudio.paused && mCur >= 0;
+      var t = mCur >= 0 ? PLAYLIST[mCur] : null;
+      var head =
+        '<div class="modal-head"><div>' +
+          '<div class="modal-title">' + cfg.title + '</div>' +
+          '<div class="modal-sub">' + cfg.sub + '</div>' +
+        '</div><button class="modal-close" data-mclose title="Close">×</button></div>';
+      var np =
+        '<div class="m-now">' +
+          '<div class="m-art">' + cfg.art + '</div>' +
+          '<div class="m-nowtext">' +
+            '<div class="m-nowtitle">' + (t ? escapeHtml(mTitle(t)) : "Nothing playing") + '</div>' +
+            '<div class="m-nowartist">' + (t && t.artist ? escapeHtml(t.artist) : "Pick a song below") + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="m-seekrow">' +
+          '<span class="m-time" id="' + P + 'mCurTime">0:00</span>' +
+          '<input class="m-seek" id="' + P + 'mSeek" type="range" min="0" max="0" value="0" aria-label="Seek">' +
+          '<span class="m-time" id="' + P + 'mDurTime">0:00</span>' +
+        '</div>' +
+        '<div class="m-controls">' +
+          '<button class="m-ctl" id="' + P + 'mPrev" aria-label="Previous track" title="Previous">⏮</button>' +
+          '<button class="m-ctl m-play" id="' + P + 'mPlay" aria-label="' + (playing ? "Pause" : "Play") + '" title="' + (playing ? "Pause" : "Play") + '">' + (playing ? "⏸" : "▶") + '</button>' +
+          '<button class="m-ctl" id="' + P + 'mNext" aria-label="Next track" title="Next">⏭</button>' +
+          '<button class="m-ctl m-loop' + (mLoop ? " on" : "") + '" data-mloop aria-pressed="' + (mLoop ? "true" : "false") + '" aria-label="Repeat this song" title="' + (mLoop ? "Repeat: on" : "Repeat: off") + '">🔁</button>' +
+        '</div>';
+      var tabs = '<div class="m-tabs">' +
+        '<button class="m-tab' + (mView === "list" ? " on" : "") + '" data-mview="list">Playlist</button>' +
+        '<button class="m-tab' + (mView === "lyrics" ? " on" : "") + '" data-mview="lyrics">' + cfg.lyricsLabel + '</button>' +
+      '</div>';
+      var list = '<div class="m-list">' + PLAYLIST.map(function (s, i) {
+        var isCur = i === mCur, editing = i === mEditIdx;
+        var meta = editing
+          ? '<input class="m-tedit" data-meditinput="' + i + '" value="' + escapeHtml(mTitle(s)) + '" aria-label="Song name" maxlength="120">'
+          : '<span class="m-tmeta"><span class="m-ttitle">' + escapeHtml(mTitle(s)) + '</span>' +
+              (s.artist ? '<span class="m-tartist">' + escapeHtml(s.artist) + '</span>' : "") + '</span>';
+        var rightBtn = editing
+          ? '<button class="m-tedit-save" data-meditsave="' + i + '" title="Save name" aria-label="Save name">✓</button>'
+          : '<button class="m-tedit-btn" data-medit="' + i + '" title="Rename" aria-label="Rename song">✎</button>';
+        return '<div class="m-track' + (isCur ? " current" : "") + (editing ? " editing" : "") + '"' +
+            (editing ? "" : ' data-mtrack="' + i + '" role="button" tabindex="0"') + '>' +
+          '<span class="m-tnum">' + (isCur && playing ? '<span class="m-bars"><i></i><i></i><i></i></span>' : (i + 1)) + '</span>' +
+          meta + rightBtn +
+          '</div>';
+      }).join("") + '</div>';
+      var body = mView === "lyrics" ? mLyricsPanel() : list;
+      back.innerHTML = '<div class="modal" style="--dc:' + cfg.color + '">' + head + np + tabs + body + '</div>';
+      mSeekTick();
+    }
 
-  function openMusic() {
-    var back = document.getElementById("musicModal");
-    back.className = "modal-backdrop open";
-    document.body.style.overflow = "hidden";
-    mView = "list"; mLyricsEditing = false; mEditIdx = -1;
-    mRender();
+    function open() {
+      var back = document.getElementById(cfg.modalId);
+      back.className = "modal-backdrop open";
+      document.body.style.overflow = "hidden";
+      mView = "list"; mLyricsEditing = false; mEditIdx = -1;
+      mRender();
+    }
+    function close() {
+      var back = document.getElementById(cfg.modalId);
+      back.className = "modal-backdrop"; back.innerHTML = "";
+      document.body.style.overflow = "";
+    }
+    document.getElementById(cfg.btnId).addEventListener("click", open);
+    function mFocusEdit() { var inp = document.querySelector("#" + cfg.modalId + " [data-meditinput]"); if (inp) { inp.focus(); inp.select(); } }
+    function mBeginEdit(i) { mEditIdx = i; mRender(); mFocusEdit(); }
+    function mCommitEdit() {
+      if (mEditIdx < 0) return;
+      var inp = document.querySelector("#" + cfg.modalId + " [data-meditinput]");
+      if (inp) mSaveTitle(mEditIdx, inp.value);
+      mEditIdx = -1; mRender();
+    }
+    function mCancelEdit() { mEditIdx = -1; mRender(); }
+    document.getElementById(cfg.modalId).addEventListener("click", function (ev) {
+      var el;
+      if (ev.target.id === cfg.modalId || ev.target.closest("[data-mclose]")) { mCommitEdit(); close(); return; }
+      if ((el = ev.target.closest("[data-medit]"))) { mBeginEdit(+el.getAttribute("data-medit")); return; }
+      if ((el = ev.target.closest("[data-meditsave]"))) { mCommitEdit(); return; }
+      if (ev.target.closest("#" + P + "mPlay")) { mToggle(); return; }
+      if (ev.target.closest("#" + P + "mPrev")) { mPrev(); return; }
+      if (ev.target.closest("#" + P + "mNext")) { mNext(); return; }
+      if (ev.target.closest("[data-mloop]")) {
+        mLoop = !mLoop; mAudio.loop = mLoop;
+        try { localStorage.setItem(cfg.storeKey + ".loop", mLoop ? "1" : "0"); } catch (e) {}
+        mRender(); return;
+      }
+      if ((el = ev.target.closest("[data-mtrack]"))) {
+        var i = +el.getAttribute("data-mtrack");
+        if (i === mCur && !mAudio.paused) mAudio.pause(); else mLoad(i, true);
+        return;
+      }
+      if ((el = ev.target.closest("[data-mview]"))) {
+        var v = el.getAttribute("data-mview");
+        if (v !== mView) { if (v === "list") mLyricsEditing = false; mView = v; mRender(); }
+        return;
+      }
+      if (ev.target.closest("[data-mlyredit]")) {
+        if (mCur < 0) return;
+        mLyricsEditing = true; mLyricsDraft = mLyric(PLAYLIST[mCur]); mRender();
+        var lt = $("mLyrTa"); if (lt) { lt.focus(); lt.setSelectionRange(lt.value.length, lt.value.length); }
+        return;
+      }
+      if (ev.target.closest("[data-mlyrsave]")) { mSaveLyric(mCur, mLyricsDraft); mLyricsEditing = false; mRender(); return; }
+      if (ev.target.closest("[data-mlyrcancel]")) { mLyricsEditing = false; mRender(); return; }
+    });
+    // Rename input: Enter/blur commits, Esc cancels (and doesn't close the modal).
+    document.getElementById(cfg.modalId).addEventListener("keydown", function (ev) {
+      if (ev.target.id === P + "mLyrTa") { // multiline: Enter inserts a newline; Esc cancels without closing the modal
+        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); mLyricsEditing = false; mRender(); }
+        return;
+      }
+      if (!ev.target.matches || !ev.target.matches("[data-meditinput]")) return;
+      if (ev.key === "Enter") { ev.preventDefault(); mCommitEdit(); }
+      else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); mCancelEdit(); }
+    }, true);
+    document.getElementById(cfg.modalId).addEventListener("focusout", function (ev) {
+      if (!ev.target.matches || !ev.target.matches("[data-meditinput]")) return;
+      var idx = +ev.target.getAttribute("data-meditinput"), val = ev.target.value;
+      mSaveTitle(idx, val); // persist the edit on blur, whatever happens next
+      setTimeout(function () { if (mEditIdx === idx) { mEditIdx = -1; mRender(); } }, 0); // leave a freshly-started edit alone
+    });
+    document.getElementById(cfg.modalId).addEventListener("input", function (ev) {
+      if (ev.target.id === P + "mLyrTa") { mLyricsDraft = ev.target.value; return; } // keep the draft across re-renders
+      if (ev.target.id !== P + "mSeek") return;
+      ev.target.dataset.dragging = "1";
+      var c = $("mCurTime"); if (c) c.textContent = mFmt(+ev.target.value);
+    });
+    document.getElementById(cfg.modalId).addEventListener("change", function (ev) {
+      if (ev.target.id !== P + "mSeek") return;
+      if (mCur < 0) { delete ev.target.dataset.dragging; return; }
+      mAudio.currentTime = +ev.target.value; delete ev.target.dataset.dragging;
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && document.getElementById(cfg.modalId).classList.contains("open")) close();
+    });
+    var api = { audio: mAudio, open: open, close: close };
+    PLAYERS.push(api);
+    return api;
   }
-  function closeMusic() {
-    var back = document.getElementById("musicModal");
-    back.className = "modal-backdrop"; back.innerHTML = "";
-    document.body.style.overflow = "";
-  }
-  document.getElementById("musicBtn").addEventListener("click", openMusic);
-  function mFocusEdit() { var inp = document.querySelector("#musicModal [data-meditinput]"); if (inp) { inp.focus(); inp.select(); } }
-  function mBeginEdit(i) { mEditIdx = i; mRender(); mFocusEdit(); }
-  function mCommitEdit() {
-    if (mEditIdx < 0) return;
-    var inp = document.querySelector("#musicModal [data-meditinput]");
-    if (inp) mSaveTitle(mEditIdx, inp.value);
-    mEditIdx = -1; mRender();
-  }
-  function mCancelEdit() { mEditIdx = -1; mRender(); }
-  document.getElementById("musicModal").addEventListener("click", function (ev) {
-    var el;
-    if (ev.target.id === "musicModal" || ev.target.closest("[data-mclose]")) { mCommitEdit(); closeMusic(); return; }
-    if ((el = ev.target.closest("[data-medit]"))) { mBeginEdit(+el.getAttribute("data-medit")); return; }
-    if ((el = ev.target.closest("[data-meditsave]"))) { mCommitEdit(); return; }
-    if (ev.target.closest("#mPlay")) { mToggle(); return; }
-    if (ev.target.closest("#mPrev")) { mPrev(); return; }
-    if (ev.target.closest("#mNext")) { mNext(); return; }
-    if (ev.target.closest("[data-mloop]")) {
-      mLoop = !mLoop; mAudio.loop = mLoop;
-      try { localStorage.setItem("compounder.music.loop", mLoop ? "1" : "0"); } catch (e) {}
-      mRender(); return;
-    }
-    if ((el = ev.target.closest("[data-mtrack]"))) {
-      var i = +el.getAttribute("data-mtrack");
-      if (i === mCur && !mAudio.paused) mAudio.pause(); else mLoad(i, true);
-      return;
-    }
-    if ((el = ev.target.closest("[data-mview]"))) {
-      var v = el.getAttribute("data-mview");
-      if (v !== mView) { if (v === "list") mLyricsEditing = false; mView = v; mRender(); }
-      return;
-    }
-    if (ev.target.closest("[data-mlyredit]")) {
-      if (mCur < 0) return;
-      mLyricsEditing = true; mLyricsDraft = mLyric(PLAYLIST[mCur]); mRender();
-      var lt = document.getElementById("mLyrTa"); if (lt) { lt.focus(); lt.setSelectionRange(lt.value.length, lt.value.length); }
-      return;
-    }
-    if (ev.target.closest("[data-mlyrsave]")) { mSaveLyric(mCur, mLyricsDraft); mLyricsEditing = false; mRender(); return; }
-    if (ev.target.closest("[data-mlyrcancel]")) { mLyricsEditing = false; mRender(); return; }
-  });
-  // Rename input: Enter/blur commits, Esc cancels (and doesn't close the modal).
-  document.getElementById("musicModal").addEventListener("keydown", function (ev) {
-    if (ev.target.id === "mLyrTa") { // multiline: Enter inserts a newline; Esc cancels without closing the modal
-      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); mLyricsEditing = false; mRender(); }
-      return;
-    }
-    if (!ev.target.matches || !ev.target.matches("[data-meditinput]")) return;
-    if (ev.key === "Enter") { ev.preventDefault(); mCommitEdit(); }
-    else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); mCancelEdit(); }
-  }, true);
-  document.getElementById("musicModal").addEventListener("focusout", function (ev) {
-    if (!ev.target.matches || !ev.target.matches("[data-meditinput]")) return;
-    var idx = +ev.target.getAttribute("data-meditinput"), val = ev.target.value;
-    mSaveTitle(idx, val); // persist the edit on blur, whatever happens next
-    setTimeout(function () { if (mEditIdx === idx) { mEditIdx = -1; mRender(); } }, 0); // leave a freshly-started edit alone
-  });
-  document.getElementById("musicModal").addEventListener("input", function (ev) {
-    if (ev.target.id === "mLyrTa") { mLyricsDraft = ev.target.value; return; } // keep the draft across re-renders
-    if (ev.target.id !== "mSeek") return;
-    ev.target.dataset.dragging = "1";
-    var c = document.getElementById("mCurTime"); if (c) c.textContent = mFmt(+ev.target.value);
-  });
-  document.getElementById("musicModal").addEventListener("change", function (ev) {
-    if (ev.target.id !== "mSeek") return;
-    if (mCur < 0) { delete ev.target.dataset.dragging; return; }
-    mAudio.currentTime = +ev.target.value; delete ev.target.dataset.dragging;
-  });
-  document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape" && document.getElementById("musicModal").classList.contains("open")) closeMusic();
-  });
+  var musicPlayer = createPlayer({ modalId: "musicModal", audioId: "musicAudio", btnId: "musicBtn", playlist: PLAYLIST,
+    storeKey: "compounder.music", idPrefix: "", title: "Music", sub: "Your playlist — tap a track to play",
+    art: "🎵", color: "#7cc4ff", lyricsLabel: "Lyrics" });
+  var mAudio = musicPlayer.audio, openMusic = musicPlayer.open, closeMusic = musicPlayer.close;
+
+  // ======================= Hypnosis player =======================
+  // Same player as Music, its own playlist. Add a session by dropping its file next to
+  // index.html, appending it here, and adding it to PRECACHE in sw.js.
+  var HYPNOSIS_PLAYLIST = [
+    { title: "Leadership Presence", artist: "Daytime", src: "Leadership presence - daytime.mp3" },
+    { title: "Leadership Presence", artist: "Bedtime", src: "Leadership presence - bedtime.mp3" },
+    { title: "Public Speaking", artist: "Daytime", src: "Public speaking - daytime.mp3" },
+    { title: "Public Speaking", artist: "Bedtime", src: "Public speaking - bedtime.mp3" },
+    { title: "Sticking to Training", artist: "Daytime", src: "Sticking to training - daytime.mp3" },
+    { title: "Sticking to Training", artist: "Bedtime", src: "Sticking to training - bedtime.mp3" },
+  ];
+  var hypnosisPlayer = createPlayer({ modalId: "hypnosisModal", audioId: "hypnosisAudio", btnId: "hypnosisBtn", playlist: HYPNOSIS_PLAYLIST,
+    storeKey: "compounder.hypnosis", idPrefix: "h", title: "Hypnosis", sub: "Your sessions — tap one to play",
+    art: "🌀", color: "#b89cff", lyricsLabel: "Script" });
+  var hAudio = hypnosisPlayer.audio, closeHypnosis = hypnosisPlayer.close;
   document.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape" && overviewTab && !metricDraft && !tipsOpenDom) closeOverviewSheet();
   });
@@ -6099,10 +6132,12 @@
 
   function onAuth(newSession) {
     session = newSession || null;
-    // Music is for signed-in users only — show the 🎵 button, else hide it and stop playback.
-    var mb = document.getElementById("musicBtn");
-    if (mb) mb.style.display = session ? "" : "none";
-    if (!session) { try { mAudio.pause(); } catch (e) {} if (typeof closeMusic === "function") closeMusic(); }
+    // Music + Hypnosis are for signed-in users only — show their buttons, else hide them and stop playback.
+    ["musicBtn", "hypnosisBtn"].forEach(function (id) { var b = document.getElementById(id); if (b) b.style.display = session ? "" : "none"; });
+    if (!session) {
+      try { mAudio.pause(); } catch (e) {} if (typeof closeMusic === "function") closeMusic();
+      try { hAudio.pause(); } catch (e) {} if (typeof closeHypnosis === "function") closeHypnosis();
+    }
     // Focus board images are scoped per user (or anon) — reload if it's open when the scope changes.
     if (typeof focusOpen !== "undefined" && focusOpen) { focusLoad().then(function () { renderFocus(); }); }
     data = load(); // reload the board for the now-current scope (this user, or anon)
